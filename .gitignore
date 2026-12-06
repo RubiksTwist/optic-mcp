@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+.env
+build/
+dist/
+*.sqlite
+*.sqlite-*
+*.sqlite.xz
+*.sqlite.zip
+.optic-mcp-*/
