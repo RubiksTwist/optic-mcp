@@ -4,12 +4,14 @@ OPTIC collects threat intelligence reports from seven vendors: Google/Mandiant, 
 
 ## Install and download
 
-Use Python 3.11 or later. From this repository, install the server and download the latest snapshot.
+Use Python 3.11 or later. Install the server and download the latest snapshot.
 
 ```sh
-python -m pip install .
+python -m pip install git+https://github.com/RubiksTwist/optic-mcp
 optic-mcp download --dir ./data
 ```
+
+From a clone of this repository, `python -m pip install .` works too.
 
 The download command checks the archive against the release's `SHA256SUMS` and writes `data/optic-current.sqlite`. It replaces an existing snapshot after verification and decompression finish. You can also download and verify an archive from the release page yourself. [OPTIC public releases](https://github.com/RubiksTwist/opticLab/releases/latest)
 
