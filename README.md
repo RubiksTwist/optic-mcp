@@ -1,6 +1,11 @@
 # OPTIC MCP
 
-OPTIC collects threat intelligence reports from seven vendors: Google/Mandiant, Unit 42, Microsoft, Cisco Talos, Sophos, CrowdStrike, and Kaspersky. It extracts threat actors, software, CVEs, and relationships from one preferred extraction per report. Report-backed findings cite the vendor, publication date, and source URL. The MCP server runs locally against a public SQLite snapshot. [OPTIC public releases](https://github.com/RubiksTwist/opticLab/releases)
+OPTIC collects threat intelligence reports from seven vendors: Google/Mandiant, Unit 42, Microsoft, Cisco Talos, Sophos, CrowdStrike, and Kaspersky. It extracts threat actors, software, CVEs, and relationships from one preferred extraction per report. Report-backed findings cite the vendor, publication date, and source URL. The MCP server runs locally against a public SQLite snapshot.
+
+OPTIC has two public parts:
+
+- **Corpus:** the SQLite database, published as releases of [RubiksTwist/opticLab](https://github.com/RubiksTwist/opticLab). A new release comes out whenever the corpus changes. That repo's README describes the data.
+- **MCP server:** this repo. `optic-mcp download` fetches the latest corpus release for you.
 
 ## Install and download
 
