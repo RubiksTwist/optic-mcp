@@ -1,6 +1,6 @@
 """Compact cross-vendor briefs for threat-actor clusters, built from the preferred extractions.
 
-A brief replaces reading every report about an actor (often 100k+ tokens) with about 1.5k tokens:
+A brief replaces reading every report about an actor (often 100k+ tokens) with a few thousand tokens at most:
 names per vendor, attribution and where vendors disagree, tools, exploited CVEs,
 targets, identity disputes, what is new since a date, and the latest sources.
 """
@@ -24,6 +24,8 @@ VENDOR_LIST_ALIAS_TYPES = {alias_type: vendor for vendor, alias_type in ALIAS_TY
 # it still counts as coverage, but its targets are not credited to each actor.
 FOCUS_MAX_ACTORS = 3
 LIST_LIMIT = 12
+ITEM_REPORTS = 3  # newest reports cited per item
+LATEST_REPORTS = 5
 ATTRIBUTION_QUOTE_CHARS = 160
 
 SECTOR_KEYWORDS = [
@@ -91,8 +93,9 @@ class BriefItem:
     reports: int
     vendors: int
     first_seen: Optional[date]
+    last_seen: Optional[date]
     new: bool = False
-    sources: tuple[str, ...] = ()  # article ids that support the item
+    sources: tuple[str, ...] = ()  # article ids that support the item, newest report first
 
 
 @dataclass
@@ -109,11 +112,15 @@ class ActorBrief:
     attribution_sources: dict[tuple[str, str], tuple[str, str]] = field(default_factory=dict)
 
 
+def _newest_first(articles: Iterable[SourceArticle]) -> list[SourceArticle]:
+    """Undated reports last. The URL settles ties, so the order never depends on the database."""
+    return sorted(articles, key=lambda a: (a.published or date.min, a.url), reverse=True)
+
+
 def aggregate(
     evidence: Iterable[tuple[str, str, str]],
     articles: dict[str, SourceArticle],
     since: Optional[date] = None,
-    limit: int = LIST_LIMIT,
 ) -> dict[str, list[BriefItem]]:
     """Turn (section, name, article_id) evidence into ranked items per section.
 
@@ -131,19 +138,20 @@ def aggregate(
     sections: dict[str, list[BriefItem]] = defaultdict(list)
     for (section, key), ids in support.items():
         dates = [articles[i].published for i in ids if articles[i].published]
-        first_seen = min(dates) if dates else None
+        first_seen = min(dates, default=None)
         sections[section].append(
             BriefItem(
                 name=display[(section, key)],
                 reports=len(ids),
                 vendors=len({articles[i].vendor for i in ids}),
                 first_seen=first_seen,
+                last_seen=max(dates, default=None),
                 new=bool(since and first_seen and first_seen >= since),
-                sources=tuple(sorted(ids)),
+                sources=tuple(a.article_id for a in _newest_first(articles[i] for i in ids)),
             )
         )
     return {
-        section: sorted(items, key=lambda i: (-i.vendors, -i.reports, i.name.lower()))[:limit]
+        section: sorted(items, key=lambda i: (-i.vendors, -i.reports, i.name.lower()))
         for section, items in sections.items()
     }
 
@@ -169,14 +177,39 @@ def _attribution_source(brief: ActorBrief, country: str, vendor: str) -> str:
     return vendor + (f" <{url}>" if url else "") + (f' "{quote}"' if quote else "")
 
 
-def render_markdown(brief: ActorBrief) -> str:
+def _more(entries: list, limit: int) -> str:
+    left = len(entries[limit:])
+    return f"; and {left} more (raise limit to list them)" if left else ""
+
+
+def _item_lists(brief: ActorBrief) -> list[tuple[str, list[BriefItem]]]:
+    """(title, items) per section, split with `since` by whether any report of the item falls in the window."""
+    lists = [(title, brief.sections.get(key) or []) for key, title in SECTION_TITLES]
+    if brief.since:
+        lists = [
+            (f"{title} {label}", [i for i in items if bool(i.last_seen and i.last_seen >= brief.since) == in_window])
+            for title, items in lists
+            for label, in_window in (
+                (f"reported since {brief.since.isoformat()}", True), ("in earlier or undated reports only", False),
+            )
+        ]
+    return [(title, items) for title, items in lists if items]
+
+
+def render_markdown(brief: ActorBrief, limit: int = LIST_LIMIT) -> str:
+    """The brief as text, with at most `limit` items per list. Reports are numbered from the newest one cited."""
+    newest_first = _newest_first(brief.articles)
+    latest = [a for a in newest_first if a.focused][:LATEST_REPORTS]
+    lists = _item_lists(brief)
+    cited = {i for _, items in lists for item in items[:limit] for i in item.sources[:ITEM_REPORTS]} | {a.article_id for a in latest}
+    numbers = {a.article_id: n for n, a in enumerate((a for a in newest_first if a.article_id in cited), 1)}
     dated = [a.published for a in brief.articles if a.published]
     vendors = sorted({a.vendor for a in brief.articles})
     span = f", {min(dated).isoformat()} to {max(dated).isoformat()}" if dated else ""
     lines = [
         f"# {brief.cluster_name}",
         f"OPTIC brief generated {brief.generated.isoformat()} from {len(brief.articles)} reports by {len(vendors)} vendors{span}. "
-        "Counts are (reports, vendors).",
+        "Counts are (reports, vendors). Numbers in [brackets] are an item's newest reports, listed at the end.",
         "",
         "Names: " + "; ".join(f"{n} ({owner})" if owner else n for n, owner in brief.names),
     ]
@@ -193,25 +226,27 @@ def render_markdown(brief: ActorBrief) -> str:
         lines.append(prefix + "; ".join(parts))
     if brief.since:
         new_reports = [a for a in brief.articles if a.published and a.published >= brief.since]
-        new_items = [f"{i.name}" for _, items in brief.sections.items() for i in items if i.new]
+        new_items = [i.name for _, items in lists for i in items if i.new]
         lines.append(
             f"Since {brief.since.isoformat()}: {len(new_reports)} new reports"
-            + (f"; first reported: {', '.join(new_items)}" if new_items else "; nothing first reported in this window")
+            + (f"; first reported: {', '.join(new_items[:limit])}{_more(new_items, limit)}" if new_items else "; nothing first reported in this window")
         )
     lines.append("")
-    for key, title in SECTION_TITLES:
-        items = brief.sections.get(key) or []
-        if items:
-            lines.append(f"{title}: " + ", ".join(
-                f"{i.name} ({i.reports}, {i.vendors}){' NEW' if i.new else ''}" for i in items
-            ))
+    for title, items in lists:
+        lines.append(f"{title} ({len(items)}): " + ", ".join(
+            f"{i.name} ({i.reports}, {i.vendors}) [{' '.join(str(numbers[s]) for s in i.sources[:ITEM_REPORTS])}]{' NEW' if i.new else ''}"
+            for i in items[:limit]
+        ) + _more(items, limit))
     if brief.identity:
-        lines.append("Identity notes: " + "; ".join(brief.identity))
+        lines.append(f"Identity notes ({len(brief.identity)}): " + "; ".join(brief.identity[:limit]) + _more(brief.identity, limit))
     lines.append("")
-    newest_first = sorted(brief.articles, key=lambda a: (a.published or date.min), reverse=True)
     overviews = sum(not a.focused for a in newest_first)
     lines.append("Latest reports about this actor" + (f" (plus {overviews} overview reports naming many actors):" if overviews else ":"))
-    lines.extend(f"- {_when(a.published)} {a.vendor}: {a.title} <{a.url}>" for a in [a for a in newest_first if a.focused][:5])
+    report_lines = {a: f"- [{numbers[a.article_id]}] {_when(a.published)} {a.vendor}: {a.title} <{a.url}>"
+                    for a in newest_first if a.article_id in numbers}
+    lines.extend(report_lines.pop(a) for a in latest)
+    if report_lines:
+        lines += ["Other reports cited above:", *report_lines.values()]
     return "\n".join(lines) + "\n"
 
 
@@ -398,10 +433,10 @@ def build_actor_brief(
     return ActorBrief(
         cluster_name=cluster_name,
         names=names,
-        articles=sorted(articles.values(), key=lambda a: (a.published or date.min), reverse=True),
+        articles=_newest_first(articles.values()),
         attribution={country: sorted(vendors) for country, vendors in attribution.items()},
         attribution_sources=attribution_sources,
         sections=aggregate(evidence, articles, since),
-        identity=identity[:LIST_LIMIT],
+        identity=identity,
         since=since,
     )

@@ -59,7 +59,7 @@ args = ["serve", "--db", "/path/to/optic-current.sqlite"]
 
 | Tool | What it returns |
 | --- | --- |
-| `actor_brief(actor, since=None)` | Actor aliases, attribution, tools, exploited CVEs, targets, and reports. |
+| `actor_brief(actor, since=None, limit=12)` | Actor aliases, attribution, tools, exploited CVEs, targets, and reports. Each item points to its newest reports. Each list gives its total and shows at most `limit` items. `since` lists items reported in the window apart from older ones. |
 | `who_uses(name, since=None, limit=20)` | Actors linked to a named item, with quotes and URLs. Lists co-mentions separately. |
 | `whats_new(since, vendor=None, limit=40)` | Recent reports and items first seen in the corpus during the window. |
 | `claim_evidence(subject, object)` | Stored links between two entities, including provenance, quote match status, and report context. |

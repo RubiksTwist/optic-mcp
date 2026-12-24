@@ -18,6 +18,9 @@ def test_stdio_tools_and_validation(database):
             tools = {tool.name: tool for tool in (await client.list_tools()).tools}
             assert set(tools) == {"actor_brief", "who_uses", "whats_new", "claim_evidence", "report_counts"}
             assert tools["claim_evidence"].inputSchema["required"] == ["subject", "object"]
+            assert tools["actor_brief"].inputSchema["properties"]["limit"]["default"] == 12
+            brief = await client.call_tool("actor_brief", {"actor": "Birch Typhoon", "limit": 0})
+            assert "and 1 more (raise limit to list them)" in brief.content[0].text
             result = await client.call_tool("report_counts", {"names": "Birch Typhoon, Demo Utility", "by": "quarter"})
             assert not result.isError
             assert "2026-Q4: 2 reports, 1 linked" in result.content[0].text

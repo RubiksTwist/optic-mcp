@@ -14,7 +14,7 @@ from datetime import date
 from hashlib import sha256
 from typing import Iterable, Literal, Optional
 
-from .actor_briefs import _members, build_actor_brief, find_cluster, render_markdown
+from .actor_briefs import LIST_LIMIT, _members, build_actor_brief, find_cluster, render_markdown
 from .database import query
 from .names import DESCRIPTIVE_ACTOR_NAME, normalize_name
 
@@ -318,9 +318,9 @@ def _suggest(names: list[str]) -> str:
     return f" Close names: {', '.join(names)}." if names else ""
 
 
-def actor_brief(connection: sqlite3.Connection, actor: str, since: Optional[date] = None) -> str:
+def actor_brief(connection: sqlite3.Connection, actor: str, since: Optional[date] = None, limit: int = LIST_LIMIT) -> str:
     try:
-        return render_markdown(build_actor_brief(connection, actor, since))
+        return render_markdown(build_actor_brief(connection, actor, since), limit)
     except LookupError:
         return f"No threat actor named {actor!r} in OPTIC.{_suggest(close_names(connection, actor, ['threat_actor']))}\n"
 

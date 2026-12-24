@@ -46,12 +46,14 @@ def create_server(database: Path) -> FastMCP:
         return await to_thread(run)
 
     @mcp.tool()
-    async def actor_brief(actor: str, since: Optional[str] = None) -> str:
+    async def actor_brief(actor: str, since: Optional[str] = None, limit: int = tools.LIST_LIMIT) -> str:
         (
             "Cross-vendor brief on a threat actor or any of its aliases: names per vendor, attribution and disagreements,\n"
-            "    tools, exploited CVEs, targets, and latest reports. With since (YYYY-MM-DD), also flags what is new since then."
+            "    tools, exploited CVEs, targets, and latest reports. Each item points to its newest reports, listed with their\n"
+            "    URLs. Each list gives its total and shows at most limit items; raise limit to get every item. With since\n"
+            "    (YYYY-MM-DD), lists items reported since then apart from older ones and flags what is new."
         )
-        return await _query(tools.actor_brief, actor, _parse_date(since))
+        return await _query(tools.actor_brief, actor, _parse_date(since), limit)
 
     @mcp.tool()
     async def who_uses(name: str, since: Optional[str] = None, limit: int = 20) -> str:
