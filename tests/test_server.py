@@ -15,6 +15,8 @@ def test_stdio_tools_and_validation(database):
             initialized = await client.initialize()
             assert initialized.serverInfo.name == "optic"
             assert "cites vendor, date, and URL" in initialized.instructions
+            assert "2 vendors" in initialized.instructions
+            assert "Cisco Talos (2026-11-01), Microsoft Security (2026-12-02)" in initialized.instructions
             tools = {tool.name: tool for tool in (await client.list_tools()).tools}
             assert set(tools) == {"actor_brief", "who_uses", "whats_new", "claim_evidence", "report_counts"}
             assert tools["claim_evidence"].inputSchema["required"] == ["subject", "object"]

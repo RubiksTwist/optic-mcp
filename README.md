@@ -1,6 +1,6 @@
 # OPTIC MCP
 
-OPTIC collects threat intelligence reports from seven vendors: Google/Mandiant, Unit 42, Microsoft, Cisco Talos, Sophos, CrowdStrike, and Kaspersky. It extracts threat actors, software, CVEs, and relationships from one preferred extraction per report. Report-backed findings cite the vendor, publication date, and source URL. The MCP server runs locally against a public SQLite snapshot.
+OPTIC collects threat intelligence reports from more than twenty security vendors, including Google/Mandiant, Unit 42, Microsoft, Cisco Talos, Sophos, CrowdStrike, and Kaspersky. The server tells its client every vendor in the snapshot and the date of its newest report. OPTIC extracts threat actors, software, CVEs, and relationships from one preferred extraction per report. Report-backed findings cite the vendor, publication date, and source URL. The MCP server runs locally against a public SQLite snapshot.
 
 OPTIC has two public parts:
 

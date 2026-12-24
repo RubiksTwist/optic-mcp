@@ -10,13 +10,13 @@ from typing import Optional
 from mcp.server.fastmcp import FastMCP
 
 from . import tools
-from .database import open_database
+from .database import open_database, query
 
 INSTRUCTIONS = """\
-OPTIC is a corpus of threat-intelligence reports from seven vendors (Google/Mandiant, Unit 42, Microsoft, \
-Cisco Talos, Sophos, CrowdStrike, Kaspersky), with actors, malware, tools, CVEs, and quoted relationships extracted from each \
-report. Every answer comes from one preferred extraction per report and cites vendor, date, and URL. Dates are ISO \
-(YYYY-MM-DD).
+OPTIC is a corpus of threat-intelligence reports, with actors, malware, tools, CVEs, and quoted relationships extracted \
+from each report. Every answer comes from one preferred extraction per report and cites vendor, date, and URL. Dates are \
+ISO (YYYY-MM-DD).
+OPTIC holds reports from {count} vendors, each listed here with the date of its newest report: {vendors}.
 - actor_brief: a cross-vendor profile of one threat actor (names, attribution, tools, CVEs, targets).
 - who_uses: which threat actors use a given malware, tool, service, or CVE.
 - whats_new: reports published since a date, and what the corpus saw for the first time in that window.
@@ -35,8 +35,16 @@ def _parse_date(value: Optional[str]) -> Optional[date]:
 
 def create_server(database: Path) -> FastMCP:
     with open_database(database) as connection:
-        connection.execute("select extraction_id from preferred_article_extractions limit 0")
-    mcp = FastMCP("optic", instructions=INSTRUCTIONS)
+        vendors = query(
+            connection,
+            """
+            select a.vendor, max(a.publication_date) newest from articles a
+            join preferred_article_extractions p on p.article_id = a.article_id
+            group by a.vendor order by count(*) desc, a.vendor
+            """,
+        ).fetchall()
+    mcp = FastMCP("optic", instructions=INSTRUCTIONS.format(
+        count=len(vendors), vendors=", ".join(f"{v['vendor']} ({v['newest'] or 'undated'})" for v in vendors)))
 
     async def _query(tool, *args) -> str:
         def run() -> str:
