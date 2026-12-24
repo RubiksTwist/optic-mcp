@@ -1,6 +1,6 @@
 # OPTIC MCP
 
-OPTIC collects threat intelligence reports from seven vendors: Google/Mandiant, Unit 42, Microsoft, Cisco Talos, Sophos, CrowdStrike, and Kaspersky. It extracts threat actors, software, CVEs, and relationships from one preferred extraction per report. Report-backed findings cite the vendor, publication date, and source URL. The MCP server runs locally against a public SQLite snapshot.
+OPTIC collects threat intelligence reports from more than twenty security vendors, including Google/Mandiant, Unit 42, Microsoft, Cisco Talos, Sophos, CrowdStrike, and Kaspersky. The server tells its client every vendor in the snapshot and the date of its newest report. OPTIC extracts threat actors, software, CVEs, and relationships from one preferred extraction per report. Report-backed findings cite the vendor, publication date, and source URL. The MCP server runs locally against a public SQLite snapshot.
 
 OPTIC has two public parts:
 
@@ -59,11 +59,11 @@ args = ["serve", "--db", "/path/to/optic-current.sqlite"]
 
 | Tool | What it returns |
 | --- | --- |
-| `actor_brief(actor, since=None)` | Actor aliases, attribution, tools, exploited CVEs, targets, and reports. |
+| `actor_brief(actor, since=None, limit=12)` | Actor aliases, attribution, tools, exploited CVEs, targets, and reports. Each item points to its newest reports. Each list gives its total and shows at most `limit` items. `since` lists items reported in the window apart from older ones. |
 | `who_uses(name, since=None, limit=20)` | Actors linked to a named item, with quotes and URLs. Lists co-mentions separately. |
 | `whats_new(since, vendor=None, limit=40)` | Recent reports and items first seen in the corpus during the window. |
 | `claim_evidence(subject, object)` | Stored links between two entities, including provenance, quote match status, and report context. |
-| `report_counts(names, by="year", since=None)` | Counts reports for comma-separated names by year or quarter, with vendor counts and corpus share. |
+| `report_counts(names, by="year", since=None)` | Counts reports whose title or text has one of the comma-separated names, by year or quarter, with vendor counts and corpus share. Also says how many have it extracted as an entity or in a relationship, and how many use only another name of the same actor. |
 
 Dates use `YYYY-MM-DD`. The snapshot includes preferred extractions and their evidence. Historical extraction rows stay in PostgreSQL. Name suggestions can differ when a spelling appears there only in historical evidence. When several stored quotes share the newest date, `who_uses` can select a different quote from PostgreSQL.
 

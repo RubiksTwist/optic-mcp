@@ -8,13 +8,13 @@ from __future__ import annotations
 import json
 import sqlite3
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
 from datetime import date
 from hashlib import sha256
 from typing import Iterable, Literal, Optional
 
-from .actor_briefs import _members, build_actor_brief, find_cluster, render_markdown
+from .actor_briefs import LIST_LIMIT, _members, build_actor_brief, find_cluster, render_markdown
 from .database import query
 from .names import DESCRIPTIVE_ACTOR_NAME, normalize_name
 
@@ -318,9 +318,9 @@ def _suggest(names: list[str]) -> str:
     return f" Close names: {', '.join(names)}." if names else ""
 
 
-def actor_brief(connection: sqlite3.Connection, actor: str, since: Optional[date] = None) -> str:
+def actor_brief(connection: sqlite3.Connection, actor: str, since: Optional[date] = None, limit: int = LIST_LIMIT) -> str:
     try:
-        return render_markdown(build_actor_brief(connection, actor, since))
+        return render_markdown(build_actor_brief(connection, actor, since), limit)
     except LookupError:
         return f"No threat actor named {actor!r} in OPTIC.{_suggest(close_names(connection, actor, ['threat_actor']))}\n"
 
@@ -873,16 +873,21 @@ def claim_evidence(connection: sqlite3.Connection, subject: str, object_: str) -
 
 
 PERIODS = ("year", "quarter")
+# U+00A0, U+2010, and U+2011 are the no-break space, the hyphen, and the no-break hyphen, which web pages also use.
+NAME_SEPARATOR = r"[\s\u00a0\u2010\u2011_-]+"
 
 
 @dataclass(frozen=True)
 class Hit:
-    """One report that mentions an item; `linked` when an extracted relationship in it involves the item."""
+    """One report about an item: `named` when its text or an extracted mention has the name itself, not only another name
+    of the same actor; `extracted` when the extractor recorded the item; `linked` when an extracted relationship involves it."""
 
     name: str
     article_id: str
     published: Optional[date]
     vendor: str
+    named: bool
+    extracted: bool
     linked: bool
 
 
@@ -890,35 +895,58 @@ def _period(day: date, by: str) -> str:
     return str(day.year) if by == "year" else f"{day.year}-Q{(day.month - 1) // 3 + 1}"
 
 
+def _name_words(names: Iterable[str]) -> list[list[str]]:
+    """The words of each name; a name of separators alone ("-") is one word."""
+    return [[w for w in re.split(NAME_SEPARATOR, n) if w] or [n] for n in sorted({n.lower() for n in names}) if n]
+
+
+def _name_pattern(words: list[list[str]]) -> str:
+    """Matches any of the names as a whole word, with spaces, hyphens, and underscores interchangeable."""
+    return rf"(?<!\w)(?:{'|'.join(NAME_SEPARATOR.join(map(re.escape, w)) for w in words)})(?!\w)"
+
+
 def fetch_hits(connection: sqlite3.Connection, name: str, since: Optional[date] = None) -> list[Hit]:
+    spelled = spellings(connection, name)
+    words = _name_words([name, *spelled])
+    pattern = re.compile(_name_pattern(words), re.IGNORECASE)
     rows = query(
         connection,
         """
         with ids as (select value entity_id from json_each(?1)),
              names as (select value name from json_each(?2)),
-             matched as materialized (
-                 select distinct m.article_id, m.extraction_id
+             recorded as materialized (
+                 select m.article_id, m.extraction_id, max(m.normalized_name in (select name from names)) own_name
                  from article_entity_mentions m
                  where m.entity_id in (select entity_id from ids)
                     or m.normalized_name in (select name from names)
+                 group by m.article_id, m.extraction_id
              )
-        select a.article_id, a.publication_date, a.vendor,
+        select a.article_id, a.publication_date, a.vendor, a.title, a.body_text, m.own_name,
                exists (select 1 from article_relationships r
                        where r.extraction_id = p.extraction_id
                          and (r.subject_entity_id in (select entity_id from ids)
                               or r.object_entity_id in (select entity_id from ids)
                               or r.subject_normalized_name in (select name from names)
                               or r.object_normalized_name in (select name from names))) linked
-        from matched m
-        join preferred_article_extractions p on p.extraction_id = m.extraction_id and p.article_id = m.article_id
-        join articles a on a.article_id = m.article_id
-        where ?3 is null or a.publication_date >= ?3
+        from articles a
+        join preferred_article_extractions p on p.article_id = a.article_id
+        left join recorded m on m.extraction_id = p.extraction_id and m.article_id = p.article_id
+        where (?3 is null or a.publication_date >= ?3)
+          and (m.article_id is not null
+               or exists (select 1 from json_each(?4) w where instr(lower(a.title || ' ' || coalesce(a.body_text, '')), w.value) > 0))
         """,
         _subject_ids(connection, name),
-        spellings(connection, name),
+        spelled,
         since,
+        sorted({max(w, key=len) for w in words}),
     )
-    return [Hit(name, r["article_id"], r["publication_date"], r["vendor"], r["linked"]) for r in rows]
+    hits = []
+    for r in rows:
+        extracted = r["own_name"] is not None
+        named = bool(r["own_name"] or pattern.search(r["title"] or "") or pattern.search(r["body_text"] or ""))
+        if named or extracted:
+            hits.append(Hit(name, r["article_id"], r["publication_date"], r["vendor"], named, extracted, bool(r["linked"])))
+    return hits
 
 
 def fetch_report_totals(connection: sqlite3.Connection, by: str, since: Optional[date] = None) -> dict[str, int]:
@@ -939,18 +967,18 @@ def fetch_report_totals(connection: sqlite3.Connection, by: str, since: Optional
 
 def render_report_counts(names: list[str], hits: list[Hit], totals: dict[str, int], by: str = "year",
                          since: Optional[date] = None) -> str:
-    reports: dict[str, Hit] = {}
-    linked: set[str] = set()
-    for h in hits:
-        reports.setdefault(h.article_id, h)
-        if h.linked:
-            linked.add(h.article_id)
+    named = [h for h in hits if h.named]
+    reports = {h.article_id: h for h in named}
+    extracted = {h.article_id for h in named if h.extracted}
+    linked = {h.article_id for h in named if h.linked}
     label = " or ".join(names)
     vendors = {h.vendor for h in reports.values()}
     lines = [
-        f"Reports in OPTIC that mention {label}{_since(since)}: {len(reports)} reports from {len(vendors)} vendors. "
-        "'linked' counts reports with an extracted relationship involving it. 'share' divides by every report OPTIC "
-        f"holds for that {by}, so growth in collection does not read as growth in activity."
+        f"Reports in OPTIC that name {label}{_since(since)}: {len(reports)} reports from {len(vendors)} vendors. "
+        "A report counts when its title or text has the name as a word, or when the extractor recorded the name. "
+        "'extracted' counts those where the extractor recorded it as an entity, and 'linked' those with an extracted "
+        "relationship involving it. When the name is also an ordinary word, such as Play, 'extracted' is the safer number. "
+        f"'share' divides by every report OPTIC holds for that {by}, so growth in collection does not read as growth in activity."
     ]
     by_period: dict[str, list[Hit]] = defaultdict(list)
     undated = 0
@@ -967,12 +995,18 @@ def render_report_counts(names: list[str], hits: list[Hit], totals: dict[str, in
         split = ", ".join(f"{v} {n}" for v, n in sorted(per_vendor.items(), key=lambda kv: (-kv[1], kv[0])))
         total = totals.get(period, 0)
         share = f"{len(rows) / total:.1%} of {total}" if total else "no total"
-        linked_here = sum(h.article_id in linked for h in rows)
-        lines.append(f"- {period}: {len(rows)} reports, {linked_here} linked, share {share}. {split}")
+        extracted_here, linked_here = (sum(h.article_id in ids for h in rows) for ids in (extracted, linked))
+        lines.append(f"- {period}: {len(rows)} reports, {extracted_here} extracted, {linked_here} linked, share {share}. {split}")
     if undated:
         lines.append(f"- undated: {undated} reports.")
+    other_names = Counter(
+        _period(h.published, by) if h.published else "undated"
+        for h in {h.article_id: h for h in hits if h.article_id not in reports}.values()
+    )
+    if other_names:
+        lines.append("Under other names of the same actor only: " + ", ".join(f"{p} {n}" for p, n in sorted(other_names.items())) + ".")
     if len(names) > 1:
-        per_name = ", ".join(f"{n} {len({h.article_id for h in hits if h.name == n})}" for n in names)
+        per_name = ", ".join(f"{n} {len({h.article_id for h in named if h.name == n})}" for n in names)
         lines.append(f"Per name (a report can mention several): {per_name}.")
     return "\n".join(lines) + "\n"
 

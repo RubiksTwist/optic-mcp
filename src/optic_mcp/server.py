@@ -10,18 +10,18 @@ from typing import Optional
 from mcp.server.fastmcp import FastMCP
 
 from . import tools
-from .database import open_database
+from .database import open_database, query
 
 INSTRUCTIONS = """\
-OPTIC is a corpus of threat-intelligence reports from seven vendors (Google/Mandiant, Unit 42, Microsoft, \
-Cisco Talos, Sophos, CrowdStrike, Kaspersky), with actors, malware, tools, CVEs, and quoted relationships extracted from each \
-report. Every answer comes from one preferred extraction per report and cites vendor, date, and URL. Dates are ISO \
-(YYYY-MM-DD).
+OPTIC is a corpus of threat-intelligence reports, with actors, malware, tools, CVEs, and quoted relationships extracted \
+from each report. Every answer comes from one preferred extraction per report and cites vendor, date, and URL. Dates are \
+ISO (YYYY-MM-DD).
+OPTIC holds reports from {count} vendors, each listed here with the date of its newest report: {vendors}.
 - actor_brief: a cross-vendor profile of one threat actor (names, attribution, tools, CVEs, targets).
 - who_uses: which threat actors use a given malware, tool, service, or CVE.
 - whats_new: reports published since a date, and what the corpus saw for the first time in that window.
 - claim_evidence: stored links between two named things, extracted provenance, exact quote status and source context.
-- report_counts: how many reports mention one or more names per year or quarter, against all reports OPTIC holds.
+- report_counts: how many reports name one or more items per year or quarter, against all reports OPTIC holds.
 """
 
 def _parse_date(value: Optional[str]) -> Optional[date]:
@@ -35,8 +35,16 @@ def _parse_date(value: Optional[str]) -> Optional[date]:
 
 def create_server(database: Path) -> FastMCP:
     with open_database(database) as connection:
-        connection.execute("select extraction_id from preferred_article_extractions limit 0")
-    mcp = FastMCP("optic", instructions=INSTRUCTIONS)
+        vendors = query(
+            connection,
+            """
+            select a.vendor, max(a.publication_date) newest from articles a
+            join preferred_article_extractions p on p.article_id = a.article_id
+            group by a.vendor order by count(*) desc, a.vendor
+            """,
+        ).fetchall()
+    mcp = FastMCP("optic", instructions=INSTRUCTIONS.format(
+        count=len(vendors), vendors=", ".join(f"{v['vendor']} ({v['newest'] or 'undated'})" for v in vendors)))
 
     async def _query(tool, *args) -> str:
         def run() -> str:
@@ -46,12 +54,14 @@ def create_server(database: Path) -> FastMCP:
         return await to_thread(run)
 
     @mcp.tool()
-    async def actor_brief(actor: str, since: Optional[str] = None) -> str:
+    async def actor_brief(actor: str, since: Optional[str] = None, limit: int = tools.LIST_LIMIT) -> str:
         (
             "Cross-vendor brief on a threat actor or any of its aliases: names per vendor, attribution and disagreements,\n"
-            "    tools, exploited CVEs, targets, and latest reports. With since (YYYY-MM-DD), also flags what is new since then."
+            "    tools, exploited CVEs, targets, and latest reports. Each item points to its newest reports, listed with their\n"
+            "    URLs. Each list gives its total and shows at most limit items; raise limit to get every item. With since\n"
+            "    (YYYY-MM-DD), lists items reported since then apart from older ones and flags what is new."
         )
-        return await _query(tools.actor_brief, actor, _parse_date(since))
+        return await _query(tools.actor_brief, actor, _parse_date(since), limit)
 
     @mcp.tool()
     async def who_uses(name: str, since: Optional[str] = None, limit: int = 20) -> str:
@@ -86,9 +96,10 @@ def create_server(database: Path) -> FastMCP:
     @mcp.tool()
     async def report_counts(names: str, by: str = "year", since: Optional[str] = None) -> str:
         (
-            "How many reports mention any of names (comma-separated actors, malware, tools, services, or CVEs) per year or\n"
-            "    quarter (by), with the vendor split, how many reports extracted a relationship involving them, and the share of\n"
-            "    all reports OPTIC holds for that period. Use it for trends and censuses that page-by-page search cannot count."
+            "How many reports name any of names (comma-separated actors, malware, tools, services, or CVEs) in their title or\n"
+            "    text per year or quarter (by), with the vendor split, how many of them have it extracted as an entity or in a\n"
+            "    relationship, and the share of all reports OPTIC holds for that period. Reports that only use another name of the\n"
+            "    same actor are counted apart. Use it for trends and censuses that page-by-page search cannot count."
         )
         parsed = [n.strip() for n in names.split(",") if n.strip()]
         if not parsed:
