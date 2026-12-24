@@ -124,8 +124,56 @@ def test_claim_evidence_checks_full_stored_quote_against_body(database):
 def test_report_counts_deduplicates_and_counts_all_preferred_reports(database):
     with open_database(database) as connection:
         answer = tools.report_counts(connection, ["Birch Typhoon", "Demo Utility"], by="quarter")
-    assert "2026-Q4: 2 reports, 1 linked, share 100.0% of 2" in answer
+    assert "2026-Q4: 2 reports, 2 extracted, 1 linked, share 100.0% of 2" in answer
     assert "Per name (a report can mention several): Birch Typhoon 1, Demo Utility 2." in answer
+
+
+def test_report_counts_counts_a_report_whose_text_has_the_name_but_where_nothing_was_extracted(database):
+    add_report(database, "text-only", "An operator ran DEMO utility by hand.")
+    add_report(database, "unrelated", "Nothing to see.")
+    with open_database(database) as connection:
+        answer = tools.report_counts(connection, ["Demo Utility"])
+    assert "- 2025: 1 reports, 0 extracted, 0 linked, share 50.0% of 2. Sophos 1\n" in answer
+    assert "- 2026: 2 reports, 2 extracted, 1 linked, share 100.0% of 2. Cisco Talos 1, Microsoft Security 1\n" in answer
+
+
+def test_report_counts_keeps_reports_that_only_use_another_name_of_the_actor_apart(database):
+    add_report(database, "own-name", "Example Bear returned.")
+    with open_database(database) as connection:
+        answer = tools.report_counts(connection, ["Example Bear"])
+        only_other = tools.report_counts(connection, ["Example Bear"], since=date(2026, 1, 1))
+    assert "Example Bear: 1 reports from 1 vendors." in answer
+    assert "- 2025: 1 reports, 0 extracted, 0 linked" in answer
+    assert "- 2026" not in answer
+    assert "Under other names of the same actor only: 2026 1.\n" in answer
+    assert "0 reports from 0 vendors" in only_other
+    assert "Under other names of the same actor only: 2026 1.\n" in only_other
+
+
+@pytest.mark.parametrize("asked", ["Team TNT", "team-tnt", "TEAM_TNT"])
+def test_report_counts_treats_spaces_hyphens_and_underscores_in_a_name_alike(database, asked):
+    for number, written in enumerate(["Team TNT", "team-tnt", "team_tnt", "Team\u00a0TNT", "Team\u2011TNT", "Team\nTNT"]):
+        add_report(database, f"r{number}", f"Seen: {written}.")
+    with open_database(database) as connection:
+        answer = tools.report_counts(connection, [asked])
+    assert "- 2025: 6 reports, 0 extracted" in answer
+
+
+def test_report_counts_does_not_match_a_name_inside_a_longer_word(database):
+    add_report(database, "named", "The Hive gang's site.")
+    for number, body in enumerate(["Archives and hives.", "beehive", "hive_mind", "Hive0065"]):
+        add_report(database, f"longer-{number}", body)
+    with open_database(database) as connection:
+        answer = tools.report_counts(connection, ["Hive"])
+    assert "- 2025: 1 reports, 0 extracted, 0 linked, share 20.0% of 5." in answer
+
+
+def test_report_counts_reads_punctuation_in_a_name_literally(database):
+    add_report(database, "literal", "They ran C++ (x) today.")
+    with open_database(database) as connection:
+        assert "- 2025: 1 reports" in tools.report_counts(connection, ["C++"])
+        assert "No report mentions: .*" in tools.report_counts(connection, [".*"])
+        assert "No report mentions: -" in tools.report_counts(connection, ["-"])
 
 
 def test_actor_lookup_treats_sql_syntax_as_literal_input(database):

@@ -63,7 +63,7 @@ args = ["serve", "--db", "/path/to/optic-current.sqlite"]
 | `who_uses(name, since=None, limit=20)` | Actors linked to a named item, with quotes and URLs. Lists co-mentions separately. |
 | `whats_new(since, vendor=None, limit=40)` | Recent reports and items first seen in the corpus during the window. |
 | `claim_evidence(subject, object)` | Stored links between two entities, including provenance, quote match status, and report context. |
-| `report_counts(names, by="year", since=None)` | Counts reports for comma-separated names by year or quarter, with vendor counts and corpus share. |
+| `report_counts(names, by="year", since=None)` | Counts reports whose title or text has one of the comma-separated names, by year or quarter, with vendor counts and corpus share. Also says how many have it extracted as an entity or in a relationship, and how many use only another name of the same actor. |
 
 Dates use `YYYY-MM-DD`. The snapshot includes preferred extractions and their evidence. Historical extraction rows stay in PostgreSQL. Name suggestions can differ when a spelling appears there only in historical evidence. When several stored quotes share the newest date, `who_uses` can select a different quote from PostgreSQL.
 

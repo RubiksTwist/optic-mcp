@@ -23,7 +23,7 @@ def test_stdio_tools_and_validation(database):
             assert "and 1 more (raise limit to list them)" in brief.content[0].text
             result = await client.call_tool("report_counts", {"names": "Birch Typhoon, Demo Utility", "by": "quarter"})
             assert not result.isError
-            assert "2026-Q4: 2 reports, 1 linked" in result.content[0].text
+            assert "2026-Q4: 2 reports, 2 extracted, 1 linked" in result.content[0].text
             invalid = await client.call_tool("whats_new", {"since": "Invalid"})
             assert invalid.isError
             assert "since must be an ISO date" in invalid.content[0].text

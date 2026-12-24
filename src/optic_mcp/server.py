@@ -21,7 +21,7 @@ report. Every answer comes from one preferred extraction per report and cites ve
 - who_uses: which threat actors use a given malware, tool, service, or CVE.
 - whats_new: reports published since a date, and what the corpus saw for the first time in that window.
 - claim_evidence: stored links between two named things, extracted provenance, exact quote status and source context.
-- report_counts: how many reports mention one or more names per year or quarter, against all reports OPTIC holds.
+- report_counts: how many reports name one or more items per year or quarter, against all reports OPTIC holds.
 """
 
 def _parse_date(value: Optional[str]) -> Optional[date]:
@@ -88,9 +88,10 @@ def create_server(database: Path) -> FastMCP:
     @mcp.tool()
     async def report_counts(names: str, by: str = "year", since: Optional[str] = None) -> str:
         (
-            "How many reports mention any of names (comma-separated actors, malware, tools, services, or CVEs) per year or\n"
-            "    quarter (by), with the vendor split, how many reports extracted a relationship involving them, and the share of\n"
-            "    all reports OPTIC holds for that period. Use it for trends and censuses that page-by-page search cannot count."
+            "How many reports name any of names (comma-separated actors, malware, tools, services, or CVEs) in their title or\n"
+            "    text per year or quarter (by), with the vendor split, how many of them have it extracted as an entity or in a\n"
+            "    relationship, and the share of all reports OPTIC holds for that period. Reports that only use another name of the\n"
+            "    same actor are counted apart. Use it for trends and censuses that page-by-page search cannot count."
         )
         parsed = [n.strip() for n in names.split(",") if n.strip()]
         if not parsed:
