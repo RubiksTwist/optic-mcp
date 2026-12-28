@@ -6,7 +6,7 @@ from datetime import date
 import pytest
 
 from optic_mcp import tools
-from optic_mcp.actor_briefs import ActorBrief, SourceArticle, aggregate, render_markdown
+from optic_mcp.actor_briefs import ActorBrief, SourceArticle, aggregate, render_markdown, states_other_name
 from optic_mcp.database import open_database
 
 
@@ -204,3 +204,42 @@ def test_missing_database_is_not_created(tmp_path):
     with pytest.raises(sqlite3.OperationalError), open_database(missing):
         pass
     assert not missing.exists()
+
+
+def add_alias(connection, article_id, entity_id, name, quote):
+    connection.execute("INSERT INTO article_entity_mentions VALUES (?, ?, ?, 'threat_actor', 'alias', ?, ?, ?, '{}')",
+                       (article_id, f"x-{article_id}", entity_id, name, name.lower(), quote))
+
+
+def test_a_brief_lists_the_other_names_reports_and_vendor_lists_give(database):
+    with closing(sqlite3.connect(database)) as connection:
+        add_alias(connection, "new", "actor", "Paper Birch", "Birch Typhoon (aka Paper Birch)")
+        add_alias(connection, "new", "actor", "Other Bear", "Birch Typhoon (aka Other Bear)")  # has its own group
+        add_alias(connection, "new", "actor", "Birchdoor", "They deployed Birchdoor.")  # malware, not a name
+        connection.executemany("INSERT INTO entity_aliases VALUES ('actor', ?, ?, 'microsoft_naming')",
+                               [("Red Birch", "red birch"), ("Paper Birch", "paper birch"), ("Other Bear", "other bear")])
+        connection.executemany("INSERT INTO entity_aliases VALUES ('actor', ?, ?, 'crowdstrike_profile')",
+                               [("Origami", "origami")])
+        connection.execute("INSERT INTO entity_aliases VALUES ('actor', 'PAPER PANDA', 'paper panda', 'alias')")  # a report gave it first
+        connection.commit()
+    with open_database(database) as connection:
+        answer = tools.actor_brief(connection, "Birch Typhoon")
+    assert "Other names (1): Paper Birch (1, 1) [1]\n" in answer
+    assert "Also on the Microsoft Security name list <https://learn.microsoft.com/en-us/unified-secops/microsoft-threat-actor-naming> (1): Red Birch\n" in answer
+    assert "Also on the CrowdStrike name list <https://www.crowdstrike.com/en-us/adversaries/paper-panda/> (1): Origami\n" in answer
+
+
+@pytest.mark.parametrize("name, quote, stated", [
+    ("Camouflage Tempest", "FrameworkPoS, Trinity, FIN6, ITG08, GOLD FRANKLIN, Camouflage Tempest", True),
+    ("PinkPanther", "PinkPanther, Black Vine, APT19", True),
+    ("JOY RAT", "tracked in public reports as JOY RAT and FIN-6", True),
+    ("Barista", "Also known as: Barista", True),
+    ("Void Rabisu", "FIN6 overlaps with activity tracked as Void Rabisu", False),
+    ("Barista", "The group deployed Barista.", False),
+    ("Baris", "Also known as: Barista", False),
+    ("FIN-6", "FIN6 (also written FIN-6)", False),
+    ("Operation Harvest", "FIN6 ran Operation Harvest", False),
+    ("FIN6 operators", "FIN6 (aka FIN6 operators)", False),
+])
+def test_a_quote_states_another_name_only_when_it_ties_the_name_to_the_actor(name, quote, stated):
+    assert states_other_name(name, quote, ["fin6"]) is stated

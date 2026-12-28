@@ -35,7 +35,7 @@ NAME_OWNERS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "CrowdStrike",
         re.compile(
-            r"^[a-z0-9]+ (spider|panda|bear|kitten|chollima|jackal|tiger|buffalo|leopard|crane|ocelot|hawk|lynx|wolf|eagle|mantis)$"
+            r"^[a-z0-9]+ (spider|panda|bear|kitten|chollima|jackal|tiger|buffalo|leopard|crane|ocelot|hawk|lynx|wolf|eagle|mantis|bison)$"
         ),
     ),
     ("Unit 42", re.compile(r"^[a-z]+ (taurus|ursa|serpens|pisces|libra|scorpius)$")),
