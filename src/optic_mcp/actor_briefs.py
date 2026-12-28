@@ -15,7 +15,7 @@ from datetime import date
 from typing import Iterable, Optional
 
 from .database import query
-from .names import ALIAS_TYPES, name_owner, normalize_name, vendor_list_url
+from .names import ALIAS_TYPES, DESCRIPTIVE_ACTOR_NAME, name_owner, normalize_name, vendor_list_url
 
 # alias type -> vendor, for the vendor's own names that come only from its naming page
 VENDOR_LIST_ALIAS_TYPES = {alias_type: vendor for vendor, alias_type in ALIAS_TYPES.items()}
@@ -27,6 +27,13 @@ LIST_LIMIT = 12
 ITEM_REPORTS = 3  # newest reports cited per item
 LATEST_REPORTS = 5
 ATTRIBUTION_QUOTE_CHARS = 160
+
+_ALIAS_WORDING = re.compile(r"\b(a\.?k\.?a\b|alias(es)?\b|(also|publicly|previously|formerly) (known|tracked|referred to|called)\b|known by\b)", re.IGNORECASE)
+# A quote with this wording ties two names together without saying they are one actor.
+_NOT_ONE_ACTOR = re.compile(
+    r"\b(overlap\w*|coincid\w*|similar\w*|related to|linked to|associated with|rebrand\w*|successor|sub-?group|distinct|separate)\b",
+    re.IGNORECASE,
+)
 
 SECTOR_KEYWORDS = [
     ("diplomatic", ("diplomat", "embass", "foreign affairs", "foreign ministr")),
@@ -73,6 +80,29 @@ def normalize_country(value: str) -> str:
     return COUNTRY_ALIASES.get(cleaned.lower().replace(".", ""), cleaned.rstrip("."))
 
 
+def _holds(text: str, name: str) -> bool:
+    """Whether the text has the name as whole words, however it is spaced or hyphenated ("APT-12" for "APT12")."""
+    parts = [re.escape(part) for part in re.findall(r"\d+|[^\W\d_]+", name)]
+    return bool(parts) and re.search(rf"(?<![^\W_]){r'[\W_]*'.join(parts)}(?![^\W_])", text, re.IGNORECASE) is not None
+
+
+def _is_name_list(quote: str) -> bool:
+    """A bare list of names, as an actor's profile page gives them: "PinkPanther, Black Vine, APT19"."""
+    items = [item.split() for item in quote.split(",")]
+    return len(items) > 1 and all(1 <= len(words) <= 3 for words in items) and not re.search(r"[.!?:](\s|$)", quote)
+
+
+def states_other_name(name: str, quote: str, group_names: Iterable[str]) -> bool:
+    """Whether a report's quote gives `name` as another name of the actor whose group has `group_names`."""
+    if len(name) < 3 or "(" in name or DESCRIPTIVE_ACTOR_NAME.search(name) or name.lower().startswith("operation "):
+        return False
+    if not _holds(quote, name) or _NOT_ONE_ACTOR.search(quote):
+        return False
+    if any(_holds(n, name) and _holds(name, n) for n in group_names):  # "APT 29" is APT29
+        return False
+    return bool(_ALIAS_WORDING.search(quote)) or _is_name_list(quote) or any(_holds(quote, n) for n in group_names)
+
+
 @dataclass(frozen=True)
 class SourceArticle:
     article_id: str
@@ -110,6 +140,8 @@ class ActorBrief:
     generated: date = field(default_factory=date.today)
     # (country, vendor) -> (newest report URL, the extracted attribution quote)
     attribution_sources: dict[tuple[str, str], tuple[str, str]] = field(default_factory=dict)
+    # (vendor, page URL) -> names that vendor's list gives this actor and that follow another vendor's scheme or none
+    listed_names: dict[tuple[str, str], list[str]] = field(default_factory=dict)
 
 
 def _newest_first(articles: Iterable[SourceArticle]) -> list[SourceArticle]:
@@ -157,6 +189,7 @@ def aggregate(
 
 
 SECTION_TITLES = [
+    ("name", "Other names"),
     ("software", "Tools and malware"),
     ("service", "Abused services and built-in tools"),
     ("cve", "Exploited CVEs"),
@@ -213,6 +246,8 @@ def render_markdown(brief: ActorBrief, limit: int = LIST_LIMIT) -> str:
         "",
         "Names: " + "; ".join(f"{n} ({owner})" if owner else n for n, owner in brief.names),
     ]
+    for (vendor, url), listed in sorted(brief.listed_names.items()):
+        lines.append(f"Also on the {vendor} name list <{url}> ({len(listed)}): {', '.join(listed[:limit])}{_more(listed, limit)}")
     coverage = defaultdict(list)
     for article in brief.articles:
         coverage[article.vendor].append(article)
@@ -417,18 +452,52 @@ def build_actor_brief(
 
     names = [(name, name_owner(normalized)) for _, name, normalized in members]
     known = {normalized for _, _, normalized in members}
-    for r in query(
+    list_rows = query(
         connection,
         """
-        select distinct a.alias_name, a.normalized_alias_name, a.alias_type from entity_aliases a
+        select distinct e.canonical_name, a.alias_name, a.normalized_alias_name, a.alias_type,
+               exists (select 1 from entities o join actor_clusters c on c.entity_id = o.entity_id
+                       where o.entity_type = 'threat_actor' and o.normalized_name = a.normalized_alias_name) grouped
+        from entity_aliases a join entities e on e.entity_id = a.entity_id
         where a.entity_id in (select value from json_each(?1)) and a.alias_type in (select value from json_each(?2)) order by a.alias_name
         """,
         member_ids,
         list(VENDOR_LIST_ALIAS_TYPES),
-    ):
-        if r["normalized_alias_name"] not in known and name_owner(r["normalized_alias_name"]) == VENDOR_LIST_ALIAS_TYPES[r["alias_type"]]:
+    ).fetchall()
+    own_names: dict[tuple[str, str], str] = {}  # (member, list) -> the vendor's own name, which its page is named after
+    for r in list_rows:
+        vendor = VENDOR_LIST_ALIAS_TYPES[r["alias_type"]]
+        if name_owner(r["normalized_alias_name"]) != vendor:
+            continue
+        own_names[(r["canonical_name"], r["alias_type"])] = r["alias_name"]
+        if r["normalized_alias_name"] not in known:
             known.add(r["normalized_alias_name"])
-            names.append((r["alias_name"], f"{VENDOR_LIST_ALIAS_TYPES[r['alias_type']]} name list <{vendor_list_url(r['alias_type'], r['alias_name'])}>"))
+            names.append((r["alias_name"], f"{vendor} name list <{vendor_list_url(r['alias_type'], r['alias_name'])}>"))
+
+    for r in query(
+        connection,
+        """
+        select m.article_id, m.raw_name, m.normalized_name, m.source_quote
+        from article_entity_mentions m
+        join preferred_article_extractions p on p.extraction_id = m.extraction_id and p.article_id = m.article_id
+        where m.entity_id in (select value from json_each(?1)) and m.mention_role = 'alias'
+          and not exists (select 1 from entities o join actor_clusters c on c.entity_id = o.entity_id
+                          where o.entity_type = 'threat_actor' and o.normalized_name = m.normalized_name)
+        order by m.article_id, m.raw_name
+        """,
+        member_ids,
+    ):
+        if r["normalized_name"] not in known and states_other_name(r["raw_name"], r["source_quote"], known):
+            evidence.append(("name", r["raw_name"], r["article_id"]))
+
+    # A name that has its own group is left to the identity notes, here and above.
+    shown = known | {normalize_name(name) for section, name, _ in evidence if section == "name"}
+    listed_names: dict[tuple[str, str], list[str]] = defaultdict(list)
+    for r in list_rows:
+        if r["normalized_alias_name"] not in shown and not r["grouped"]:
+            shown.add(r["normalized_alias_name"])
+            page = vendor_list_url(r["alias_type"], own_names.get((r["canonical_name"], r["alias_type"]), r["canonical_name"]))
+            listed_names[(VENDOR_LIST_ALIAS_TYPES[r["alias_type"]], page)].append(r["alias_name"])
 
     return ActorBrief(
         cluster_name=cluster_name,
@@ -436,6 +505,7 @@ def build_actor_brief(
         articles=_newest_first(articles.values()),
         attribution={country: sorted(vendors) for country, vendors in attribution.items()},
         attribution_sources=attribution_sources,
+        listed_names=dict(listed_names),
         sections=aggregate(evidence, articles, since),
         identity=identity,
         since=since,
