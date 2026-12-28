@@ -219,7 +219,8 @@ def test_a_brief_lists_the_other_names_reports_and_vendor_lists_give(database):
         connection.executemany("INSERT INTO entity_aliases VALUES ('actor', ?, ?, 'microsoft_naming')",
                                [("Red Birch", "red birch"), ("Paper Birch", "paper birch"), ("Other Bear", "other bear")])
         connection.executemany("INSERT INTO entity_aliases VALUES ('actor', ?, ?, 'crowdstrike_profile')",
-                               [("PAPER PANDA", "paper panda"), ("Origami", "origami")])
+                               [("Origami", "origami")])
+        connection.execute("INSERT INTO entity_aliases VALUES ('actor', 'PAPER PANDA', 'paper panda', 'alias')")  # a report gave it first
         connection.commit()
     with open_database(database) as connection:
         answer = tools.actor_brief(connection, "Birch Typhoon")

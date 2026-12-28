@@ -188,8 +188,9 @@ def aggregate(
     }
 
 
+OTHER_NAMES = "Other names"
 SECTION_TITLES = [
-    ("name", "Other names"),
+    ("name", OTHER_NAMES),
     ("software", "Tools and malware"),
     ("service", "Abused services and built-in tools"),
     ("cve", "Exploited CVEs"),
@@ -261,7 +262,7 @@ def render_markdown(brief: ActorBrief, limit: int = LIST_LIMIT) -> str:
         lines.append(prefix + "; ".join(parts))
     if brief.since:
         new_reports = [a for a in brief.articles if a.published and a.published >= brief.since]
-        new_items = [i.name for _, items in lists for i in items if i.new]
+        new_items = [i.name for title, items in lists for i in items if i.new and not title.startswith(OTHER_NAMES)]
         lines.append(
             f"Since {brief.since.isoformat()}: {len(new_reports)} new reports"
             + (f"; first reported: {', '.join(new_items[:limit])}{_more(new_items, limit)}" if new_items else "; nothing first reported in this window")
@@ -452,25 +453,31 @@ def build_actor_brief(
 
     names = [(name, name_owner(normalized)) for _, name, normalized in members]
     known = {normalized for _, _, normalized in members}
-    list_rows = query(
+    alias_rows = query(
         connection,
         """
         select distinct e.canonical_name, a.alias_name, a.normalized_alias_name, a.alias_type,
                exists (select 1 from entities o join actor_clusters c on c.entity_id = o.entity_id
                        where o.entity_type = 'threat_actor' and o.normalized_name = a.normalized_alias_name) grouped
         from entity_aliases a join entities e on e.entity_id = a.entity_id
-        where a.entity_id in (select value from json_each(?1)) and a.alias_type in (select value from json_each(?2)) order by a.alias_name
+        where a.entity_id in (select value from json_each(?1)) order by a.alias_name
         """,
         member_ids,
-        list(VENDOR_LIST_ALIAS_TYPES),
     ).fetchall()
-    own_names: dict[tuple[str, str], str] = {}  # (member, list) -> the vendor's own name, which its page is named after
+    list_rows = [r for r in alias_rows if r["alias_type"] in VENDOR_LIST_ALIAS_TYPES]
+    # (member, vendor) -> the vendor's own name for it, which the vendor's page is named after. OPTIC's name for
+    # the member comes first, then the vendor's list, then any alias, because a report can have given the vendor's name first.
+    own_names: dict[tuple[str, str], str] = {}
+    for name_rows in (
+        ((r, r["canonical_name"]) for r in alias_rows),
+        ((r, r["alias_name"]) for r in list_rows if name_owner(r["normalized_alias_name"]) == VENDOR_LIST_ALIAS_TYPES[r["alias_type"]]),
+        ((r, r["alias_name"]) for r in alias_rows if not r["grouped"]),
+    ):
+        for r, name in name_rows:
+            own_names.setdefault((r["canonical_name"], name_owner(normalize_name(name))), name)
     for r in list_rows:
         vendor = VENDOR_LIST_ALIAS_TYPES[r["alias_type"]]
-        if name_owner(r["normalized_alias_name"]) != vendor:
-            continue
-        own_names[(r["canonical_name"], r["alias_type"])] = r["alias_name"]
-        if r["normalized_alias_name"] not in known:
+        if name_owner(r["normalized_alias_name"]) == vendor and r["normalized_alias_name"] not in known:
             known.add(r["normalized_alias_name"])
             names.append((r["alias_name"], f"{vendor} name list <{vendor_list_url(r['alias_type'], r['alias_name'])}>"))
 
@@ -490,14 +497,19 @@ def build_actor_brief(
         if r["normalized_name"] not in known and states_other_name(r["raw_name"], r["source_quote"], known):
             evidence.append(("name", r["raw_name"], r["article_id"]))
 
-    # A name that has its own group is left to the identity notes, here and above.
+    # A name that has its own group stays out, here and above.
     shown = known | {normalize_name(name) for section, name, _ in evidence if section == "name"}
     listed_names: dict[tuple[str, str], list[str]] = defaultdict(list)
     for r in list_rows:
-        if r["normalized_alias_name"] not in shown and not r["grouped"]:
+        vendor = VENDOR_LIST_ALIAS_TYPES[r["alias_type"]]
+        own_name = own_names.get((r["canonical_name"], vendor))
+        if own_name and r["normalized_alias_name"] not in shown and not r["grouped"]:
             shown.add(r["normalized_alias_name"])
-            page = vendor_list_url(r["alias_type"], own_names.get((r["canonical_name"], r["alias_type"]), r["canonical_name"]))
-            listed_names[(VENDOR_LIST_ALIAS_TYPES[r["alias_type"]], page)].append(r["alias_name"])
+            page = vendor_list_url(r["alias_type"], own_name)
+            listed_names[(vendor, page)].append(r["alias_name"])
+            if normalize_name(own_name) not in shown:
+                shown.add(normalize_name(own_name))
+                names.append((own_name, f"{vendor} name list <{page}>"))
 
     return ActorBrief(
         cluster_name=cluster_name,
