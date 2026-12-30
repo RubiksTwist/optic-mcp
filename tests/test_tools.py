@@ -206,6 +206,20 @@ def test_missing_database_is_not_created(tmp_path):
     assert not missing.exists()
 
 
+def test_who_uses_finds_reports_under_every_name_attack_gives_the_malware(database):
+    with closing(sqlite3.connect(database)) as connection:
+        tool = connection.execute("select entity_id, normalized_name from entities where canonical_name = 'Demo Utility'").fetchone()
+        connection.execute("INSERT INTO entities VALUES ('family', 'malware', 'Birchware', 'birchware')")
+        connection.executemany("INSERT INTO entity_aliases VALUES ('family', ?, ?, 'attack_alias')",
+                               [(tool[1], tool[1]), ("S1234", "s1234"), ("Aurora", "aurora")])
+        connection.commit()
+    with open_database(database) as connection:
+        assert tools.software_names(connection, "Birchware") == (["birchware", tool[1]], [tool[1]])
+        answer = tools.who_uses(connection, "Birchware")
+    assert "- Birch Typhoon: 1 reports" in answer
+    assert answer.endswith(f"Reports under ATT&CK's other names for it are included: {tool[1]}.\n")
+
+
 def add_alias(connection, article_id, entity_id, name, quote):
     connection.execute("INSERT INTO article_entity_mentions VALUES (?, ?, ?, 'threat_actor', 'alias', ?, ?, ?, '{}')",
                        (article_id, f"x-{article_id}", entity_id, name, name.lower(), quote))
