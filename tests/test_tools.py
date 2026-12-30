@@ -216,17 +216,24 @@ def test_a_brief_lists_the_other_names_reports_and_vendor_lists_give(database):
         add_alias(connection, "new", "actor", "Paper Birch", "Birch Typhoon (aka Paper Birch)")
         add_alias(connection, "new", "actor", "Other Bear", "Birch Typhoon (aka Other Bear)")  # has its own group
         add_alias(connection, "new", "actor", "Birchdoor", "They deployed Birchdoor.")  # malware, not a name
-        connection.executemany("INSERT INTO entity_aliases VALUES ('actor', ?, ?, 'microsoft_naming')",
-                               [("Red Birch", "red birch"), ("Paper Birch", "paper birch"), ("Other Bear", "other bear")])
-        connection.executemany("INSERT INTO entity_aliases VALUES ('actor', ?, ?, 'crowdstrike_profile')",
-                               [("Origami", "origami")])
+        connection.executemany("INSERT INTO actor_name_lists VALUES (?, ?, ?)", [
+            ("Microsoft Security", "Birch Typhoon", name) for name in ("Birch Typhoon", "Red Birch", "Paper Birch", "Other Bear")
+        ] + [("CrowdStrike", "PAPER PANDA", name) for name in ("PAPER PANDA", "Origami")] + [("MISP", "Birch Typhoon", "Loose Birch")])
         connection.execute("INSERT INTO entity_aliases VALUES ('actor', 'PAPER PANDA', 'paper panda', 'alias')")  # a report gave it first
         connection.commit()
     with open_database(database) as connection:
         answer = tools.actor_brief(connection, "Birch Typhoon")
     assert "Other names (1): Paper Birch (1, 1) [1]\n" in answer
-    assert "Also on the Microsoft Security name list <https://learn.microsoft.com/en-us/unified-secops/microsoft-threat-actor-naming> (1): Red Birch\n" in answer
-    assert "Also on the CrowdStrike name list <https://www.crowdstrike.com/en-us/adversaries/paper-panda/> (1): Origami\n" in answer
+    assert "Microsoft Security name list <https://learn.microsoft.com/en-us/unified-secops/microsoft-threat-actor-naming>: Birch Typhoon, Paper Birch, Red Birch\n" in answer
+    assert "CrowdStrike name list <https://www.crowdstrike.com/en-us/adversaries/paper-panda/>: Origami, PAPER PANDA\n" in answer
+    assert "Loose Birch" not in answer
+
+
+def test_a_brief_works_on_a_release_without_name_lists(database):
+    with closing(sqlite3.connect(database)) as connection:
+        connection.execute("DROP TABLE actor_name_lists")
+    with open_database(database) as connection:
+        assert "name list" not in tools.actor_brief(connection, "Birch Typhoon")
 
 
 @pytest.mark.parametrize("name, quote, stated", [

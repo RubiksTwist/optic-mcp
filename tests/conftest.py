@@ -12,6 +12,7 @@ CREATE TABLE article_extractions (extraction_id TEXT PRIMARY KEY, article_id TEX
 CREATE VIEW preferred_article_extractions AS SELECT * FROM article_extractions;
 CREATE TABLE entities (entity_id TEXT PRIMARY KEY, entity_type TEXT, canonical_name TEXT, normalized_name TEXT) STRICT;
 CREATE TABLE entity_aliases (entity_id TEXT, alias_name TEXT, normalized_alias_name TEXT, alias_type TEXT) STRICT;
+CREATE TABLE actor_name_lists (source TEXT, list_name TEXT, name TEXT) STRICT;
 CREATE TABLE actor_clusters (entity_id TEXT PRIMARY KEY, cluster_entity_id TEXT, cluster_name TEXT) STRICT;
 CREATE TABLE actor_identity_claims (left_entity_id TEXT, right_entity_id TEXT, claim_type TEXT, decision TEXT, source TEXT) STRICT;
 CREATE TABLE article_entity_mentions (
