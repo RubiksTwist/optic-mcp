@@ -15,10 +15,7 @@ from datetime import date
 from typing import Iterable, Optional
 
 from .database import query
-from .names import ALIAS_TYPES, DESCRIPTIVE_ACTOR_NAME, name_owner, normalize_name, vendor_list_url
-
-# alias type -> vendor, for the vendor's own names that come only from its naming page
-VENDOR_LIST_ALIAS_TYPES = {alias_type: vendor for vendor, alias_type in ALIAS_TYPES.items()}
+from .names import DESCRIPTIVE_ACTOR_NAME, NameList, list_page, name_owner, names_on_lists, normalize_name
 
 # An article naming more actors than this is an overview (a group catalog, a quarterly roundup):
 # it still counts as coverage, but its targets are not credited to each actor.
@@ -140,8 +137,7 @@ class ActorBrief:
     generated: date = field(default_factory=date.today)
     # (country, vendor) -> (newest report URL, the extracted attribution quote)
     attribution_sources: dict[tuple[str, str], tuple[str, str]] = field(default_factory=dict)
-    # (vendor, page URL) -> names that vendor's list gives this actor and that follow another vendor's scheme or none
-    listed_names: dict[tuple[str, str], list[str]] = field(default_factory=dict)
+    name_lists: list[NameList] = field(default_factory=list)  # published lists about this actor
 
 
 def _newest_first(articles: Iterable[SourceArticle]) -> list[SourceArticle]:
@@ -231,11 +227,14 @@ def _item_lists(brief: ActorBrief) -> list[tuple[str, list[BriefItem]]]:
 
 
 def render_markdown(brief: ActorBrief, limit: int = LIST_LIMIT) -> str:
-    """The brief as text, with at most `limit` items per list. Reports are numbered from the newest one cited."""
+    """The brief as text, with at most `limit` items per list, except names, which are never cut.
+
+    Reports are numbered from the newest one cited.
+    """
     newest_first = _newest_first(brief.articles)
     latest = [a for a in newest_first if a.focused][:LATEST_REPORTS]
-    lists = _item_lists(brief)
-    cited = {i for _, items in lists for item in items[:limit] for i in item.sources[:ITEM_REPORTS]} | {a.article_id for a in latest}
+    lists = [(title, items, len(items) if title.startswith(OTHER_NAMES) else limit) for title, items in _item_lists(brief)]
+    cited = {i for _, items, shown in lists for item in items[:shown] for i in item.sources[:ITEM_REPORTS]} | {a.article_id for a in latest}
     numbers = {a.article_id: n for n, a in enumerate((a for a in newest_first if a.article_id in cited), 1)}
     dated = [a.published for a in brief.articles if a.published]
     vendors = sorted({a.vendor for a in brief.articles})
@@ -247,8 +246,9 @@ def render_markdown(brief: ActorBrief, limit: int = LIST_LIMIT) -> str:
         "",
         "Names: " + "; ".join(f"{n} ({owner})" if owner else n for n, owner in brief.names),
     ]
-    for (vendor, url), listed in sorted(brief.listed_names.items()):
-        lines.append(f"Also on the {vendor} name list <{url}> ({len(listed)}): {', '.join(listed[:limit])}{_more(listed, limit)}")
+    for item in brief.name_lists:
+        if len(item.names) > 1:
+            lines.append(f"{item.source} name list <{list_page(item.source, item.name)}>: {', '.join(sorted(item.names, key=str.lower))}")
     coverage = defaultdict(list)
     for article in brief.articles:
         coverage[article.vendor].append(article)
@@ -262,17 +262,17 @@ def render_markdown(brief: ActorBrief, limit: int = LIST_LIMIT) -> str:
         lines.append(prefix + "; ".join(parts))
     if brief.since:
         new_reports = [a for a in brief.articles if a.published and a.published >= brief.since]
-        new_items = [i.name for title, items in lists for i in items if i.new and not title.startswith(OTHER_NAMES)]
+        new_items = [i.name for title, items, _ in lists for i in items if i.new and not title.startswith(OTHER_NAMES)]
         lines.append(
             f"Since {brief.since.isoformat()}: {len(new_reports)} new reports"
             + (f"; first reported: {', '.join(new_items[:limit])}{_more(new_items, limit)}" if new_items else "; nothing first reported in this window")
         )
     lines.append("")
-    for title, items in lists:
+    for title, items, shown in lists:
         lines.append(f"{title} ({len(items)}): " + ", ".join(
             f"{i.name} ({i.reports}, {i.vendors}) [{' '.join(str(numbers[s]) for s in i.sources[:ITEM_REPORTS])}]{' NEW' if i.new else ''}"
-            for i in items[:limit]
-        ) + _more(items, limit))
+            for i in items[:shown]
+        ) + _more(items, shown))
     if brief.identity:
         lines.append(f"Identity notes ({len(brief.identity)}): " + "; ".join(brief.identity[:limit]) + _more(brief.identity, limit))
     lines.append("")
@@ -322,10 +322,43 @@ def _members(connection: sqlite3.Connection, cluster_id: str) -> tuple[str, list
     return members[0]["cluster_name"], [(m[0], m[1], m[2]) for m in members]
 
 
+def group_name_lists(connection: sqlite3.Connection, group_id: str, members: set[str]) -> list[NameList]:
+    """The published name lists about a group. An alias leads to the group unless another group has the name."""
+    if not query(connection, "select 1 from sqlite_master where name = 'actor_name_lists'").fetchone():
+        return []  # a release from before the lists were published
+    aliases = {r[0] for r in query(
+        connection,
+        """
+        select distinct a.normalized_alias_name from entity_aliases a
+        join actor_clusters c using (entity_id) where c.cluster_entity_id = ?1
+        """,
+        group_id,
+    )}
+    names: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for r in query(connection, "select source, list_name, name from actor_name_lists order by source, list_name"):
+        names[r["source"], r["list_name"]].add(r["name"])
+    lists = [NameList(source, name, frozenset(listed)) for (source, name), listed in names.items()]
+    elsewhere = {r[0] for r in query(
+        connection,
+        """
+        select e.normalized_name from entities e join actor_clusters c using (entity_id)
+        where c.cluster_entity_id <> ?1 and e.normalized_name in (select value from json_each(?2))
+        union
+        select a.normalized_alias_name from entity_aliases a join actor_clusters c using (entity_id)
+        where c.cluster_entity_id <> ?1 and a.normalized_alias_name in (select value from json_each(?3))
+        """,
+        group_id,
+        [normalize_name(name) for item in lists for name in item.names],
+        [normalize_name(item.name) for item in lists],
+    )}
+    return names_on_lists(lists, members | aliases, elsewhere - members)
+
+
 def build_actor_brief(
     connection: sqlite3.Connection, actor_name: str, since: Optional[date] = None, *, cluster_id: Optional[str] = None
 ) -> ActorBrief:
-    cluster_name, members = _members(connection, cluster_id or find_cluster(connection, actor_name))
+    group_id = cluster_id or find_cluster(connection, actor_name)
+    cluster_name, members = _members(connection, group_id)
     member_ids = [m[0] for m in members]
     article_rows = query(
         connection,
@@ -453,33 +486,11 @@ def build_actor_brief(
 
     names = [(name, name_owner(normalized)) for _, name, normalized in members]
     known = {normalized for _, _, normalized in members}
-    alias_rows = query(
-        connection,
-        """
-        select distinct e.canonical_name, a.alias_name, a.normalized_alias_name, a.alias_type,
-               exists (select 1 from entities o join actor_clusters c on c.entity_id = o.entity_id
-                       where o.entity_type = 'threat_actor' and o.normalized_name = a.normalized_alias_name) grouped
-        from entity_aliases a join entities e on e.entity_id = a.entity_id
-        where a.entity_id in (select value from json_each(?1)) order by a.alias_name
-        """,
-        member_ids,
-    ).fetchall()
-    list_rows = [r for r in alias_rows if r["alias_type"] in VENDOR_LIST_ALIAS_TYPES]
-    # (member, vendor) -> the vendor's own name for it, which the vendor's page is named after. OPTIC's name for
-    # the member comes first, then the vendor's list, then any alias, because a report can have given the vendor's name first.
-    own_names: dict[tuple[str, str], str] = {}
-    for name_rows in (
-        ((r, r["canonical_name"]) for r in alias_rows),
-        ((r, r["alias_name"]) for r in list_rows if name_owner(r["normalized_alias_name"]) == VENDOR_LIST_ALIAS_TYPES[r["alias_type"]]),
-        ((r, r["alias_name"]) for r in alias_rows if not r["grouped"]),
-    ):
-        for r, name in name_rows:
-            own_names.setdefault((r["canonical_name"], name_owner(normalize_name(name))), name)
-    for r in list_rows:
-        vendor = VENDOR_LIST_ALIAS_TYPES[r["alias_type"]]
-        if name_owner(r["normalized_alias_name"]) == vendor and r["normalized_alias_name"] not in known:
-            known.add(r["normalized_alias_name"])
-            names.append((r["alias_name"], f"{vendor} name list <{vendor_list_url(r['alias_type'], r['alias_name'])}>"))
+    lists = group_name_lists(connection, group_id, known)
+    for item in lists:
+        if normalize_name(item.name) not in known:
+            known.add(normalize_name(item.name))
+            names.append((item.name, f"{item.source} name list <{list_page(item.source, item.name)}>"))
 
     for r in query(
         connection,
@@ -497,27 +508,13 @@ def build_actor_brief(
         if r["normalized_name"] not in known and states_other_name(r["raw_name"], r["source_quote"], known):
             evidence.append(("name", r["raw_name"], r["article_id"]))
 
-    # A name that has its own group stays out, here and above.
-    shown = known | {normalize_name(name) for section, name, _ in evidence if section == "name"}
-    listed_names: dict[tuple[str, str], list[str]] = defaultdict(list)
-    for r in list_rows:
-        vendor = VENDOR_LIST_ALIAS_TYPES[r["alias_type"]]
-        own_name = own_names.get((r["canonical_name"], vendor))
-        if own_name and r["normalized_alias_name"] not in shown and not r["grouped"]:
-            shown.add(r["normalized_alias_name"])
-            page = vendor_list_url(r["alias_type"], own_name)
-            listed_names[(vendor, page)].append(r["alias_name"])
-            if normalize_name(own_name) not in shown:
-                shown.add(normalize_name(own_name))
-                names.append((own_name, f"{vendor} name list <{page}>"))
-
     return ActorBrief(
         cluster_name=cluster_name,
         names=names,
         articles=_newest_first(articles.values()),
         attribution={country: sorted(vendors) for country, vendors in attribution.items()},
         attribution_sources=attribution_sources,
-        listed_names=dict(listed_names),
+        name_lists=lists,
         sections=aggregate(evidence, articles, since),
         identity=identity,
         since=since,
