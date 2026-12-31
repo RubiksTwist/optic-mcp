@@ -152,6 +152,10 @@ class Debut:
 
 EXECUTABLE_EXTENSIONS = ("exe", "dll", "sys", "bat", "ps1", "msi", "scr")
 EXECUTABLE_SUFFIX = re.compile(rf"\.(?:{'|'.join(EXECUTABLE_EXTENSIONS)})$")
+ATTACK_ID = re.compile(r"[gs]\d{4}")  # ATT&CK lists an item's own number among its names
+# Names that ATT&CK gives one malware and reports also use for another: Aurora Stealer, LV ransomware, Tick's Snake,
+# Mint Sandstorm's Soldier, Viper C2.
+SHARED_SOFTWARE_NAMES = {"aurora", "lv", "snake", "soldier", "viper"}
 # Words reports append to a family name ("PupyRAT", "MultiLayer Wiper", "Mythic C2"), compared without spaces.
 FAMILY_TYPE_WORDS = "ransomware|framework|backdoor|webshell|stealer|loader|malware|trojan|implant|wiper|rat|c2"
 # "3", "v2", "2.0"; not "0065", which is an actor number ("Hive0065").
@@ -284,16 +288,17 @@ def _compact(name: str) -> str:
     return re.sub(r"[ -]", "", normalize_name(name))
 
 
-def spellings(connection: sqlite3.Connection, name: str) -> list[str]:
-    """The normalized name and every stored name that equals it once spaces and hyphens are removed.
+def spellings(connection: sqlite3.Connection, name: str, others: Iterable[str] = ()) -> list[str]:
+    """The normalized name and every stored name that equals it or one of `others` once spaces and hyphens are removed.
 
     A tool and its executable share spellings: "adfind" and "adfind.exe" each match the names stored for the other.
     A family matches its names with a type word or a version: "pupy" finds "pupyrat", "lockbit" finds "lockbit 3.0".
+    `others` match as they are, because "photo" for Derusbi would find "photoloader".
     """
     normalized = normalize_name(name)
     compact = _compact(name)
     stem = EXECUTABLE_SUFFIX.sub("", compact)
-    exact = [compact, stem, *(f"{stem}.{extension}" for extension in EXECUTABLE_EXTENSIONS)]
+    exact = [compact, stem, *(f"{stem}.{extension}" for extension in EXECUTABLE_EXTENSIONS), *map(_compact, others)]
     base = _family_base(EXECUTABLE_SUFFIX.sub("", normalized))
     rows = query(
         connection,
@@ -312,6 +317,39 @@ def spellings(connection: sqlite3.Connection, name: str) -> list[str]:
     stored = {r[0]: re.sub(r"[ -]", "", r[0]) for r in rows}
     found = {n for n, c in stored.items() if c in exact or (base and _same_family(base, c))}
     return sorted({normalized, *found})
+
+
+def attack_software_names(connection: sqlite3.Connection, name: str) -> list[str]:
+    """The other names that ATT&CK gives the malware or tool called `name`: "blackcat" gives "alphv" and "noberus".
+
+    A name that ATT&CK gives to several malware families or tools stands for none of them, and neither does a name that
+    unrelated malware also has.
+    """
+    stem = EXECUTABLE_SUFFIX.sub("", _compact(name))
+    rows = query(
+        connection,
+        """
+        with software as (
+            select e.entity_id, e.normalized_name, a.normalized_alias_name from entities e
+            join entity_aliases a on a.entity_id = e.entity_id and a.alias_type = 'attack_alias'
+            where e.entity_type in ('malware', 'tool')),
+        names as (
+            select entity_id, normalized_name n from software
+            union select entity_id, normalized_alias_name from software),
+        single as (select n from names group by n having count(*) = 1)
+        select distinct other.n from names asked join names other on other.entity_id = asked.entity_id
+        where replace(replace(asked.n, ' ', ''), '-', '') in (select value from json_each(?1))
+          and asked.n in (select n from single) and other.n in (select n from single)
+        """,
+        sorted({_compact(name), stem, f"{stem}.exe", _family_base(normalize_name(name)) or stem}),
+    )
+    return sorted(n for (n,) in rows if _compact(n) != _compact(name) and not ATTACK_ID.fullmatch(n) and n not in SHARED_SOFTWARE_NAMES)
+
+
+def software_names(connection: sqlite3.Connection, name: str) -> tuple[list[str], list[str]]:
+    """(every stored name to search for `name`, the other names among them that only ATT&CK ties to it)."""
+    others = attack_software_names(connection, name)
+    return spellings(connection, name, others), others
 
 
 def _suggest(names: list[str]) -> str:
@@ -602,8 +640,12 @@ def render_who_uses(
     return "\n".join(lines) + "\n"
 
 
+def _also_searched(others: list[str]) -> str:
+    return f" Reports under ATT&CK's other names for it are included: {', '.join(others)}." if others else ""
+
+
 def who_uses(connection: sqlite3.Connection, name: str, since: Optional[date] = None, limit: int = 20) -> str:
-    names = spellings(connection, name)
+    names, others = software_names(connection, name)
     item = {_compact(n) for n in [name, *names]}
     # "LockBit deploys LockBit": the item is not one of its own users.
     evidence = [e for e in fetch_users(connection, names, since) if _compact(e.actor) not in item]
@@ -613,9 +655,9 @@ def who_uses(connection: sqlite3.Connection, name: str, since: Optional[date] = 
         suggestions = close_names(connection, name, ["malware", "tool", "service", "cve", "product", "platform"])
         longer = fetch_longer_names(connection, name, names)
         hint = f" Also stored under longer names: {', '.join(longer)}. Ask for one by name to include its reports." if longer else ""
-        return f"No threat actor uses {name!r} in OPTIC{_since(since)}.{_suggest(suggestions)}{hint}\n"
+        return f"No threat actor uses {name!r} in OPTIC{_since(since)}.{_suggest(suggestions)}{hint}{_also_searched(others)}\n"
     return render_who_uses(name, evidence, since, limit, weak, fetch_mentioning_reports(connection, names, since),
-                           fetch_longer_names(connection, name, names), ransomware)
+                           fetch_longer_names(connection, name, names), ransomware) + (_also_searched(others).lstrip() + "\n" if others else "")
 
 
 def fetch_reports(connection: sqlite3.Connection, since: date, vendor: Optional[str] = None) -> list[Report]:
@@ -863,13 +905,13 @@ def render_claim_evidence(
 
 def claim_evidence(connection: sqlite3.Connection, subject: str, object_: str) -> str:
     subject_ids = _subject_ids(connection, subject)
-    objects = spellings(connection, object_)
+    objects, others = software_names(connection, object_)
     evidence = fetch_claims(connection, subject_ids, subject, objects)
     weak = fetch_comentions(connection, objects, actor_ids=subject_ids) if subject_ids else []
     if not evidence and not weak:
-        return f"No stored link or qualifying co-mention in OPTIC connects {subject} to {object_}.\n"
+        return f"No stored link or qualifying co-mention in OPTIC connects {subject} to {object_}.{_also_searched(others)}\n"
     sources = fetch_report_sources(connection, (e.url for e in (*evidence, *weak)))
-    return render_claim_evidence(subject, object_, evidence, weak, sources)
+    return render_claim_evidence(subject, object_, evidence, weak, sources) + (_also_searched(others).lstrip() + "\n" if others else "")
 
 
 PERIODS = ("year", "quarter")
